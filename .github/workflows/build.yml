@@ -1,0 +1,27 @@
+name: Build unsigned IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project Queryable/Queryable.xcodeproj -target Queryable \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            SYMROOT="$PWD/build" | tail -60
+      - name: Package
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Release-iphoneos/Queryable.app out/Payload/
+          cd out && zip -qry Queryable-unsigned.ipa Payload
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: queryable-ipa
+          path: out/Queryable-unsigned.ipa
