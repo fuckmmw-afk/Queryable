@@ -2,48 +2,41 @@
 //  PhotoItemView.swift
 //  Queryable
 //
-//  Created by Ke Fang on 2022/12/26.
+//  A thumbnail that fills whatever frame it is given (cropped, not letterboxed).
 //
-
-/*
-See the License.txt file for this sample’s licensing information.
-*/
 
 import SwiftUI
 import Photos
 
 struct PhotoItemView: View {
-    // the item grid for a specific photo
     var asset: PhotoAsset
     var cache: CachedImageManager?
     var imageSize: CGSize
-    
+
     @State private var image: Image?
-    @State private var imageRequestID: PHImageRequestID?
 
     var body: some View {
-        
-        Group {
-            if let image = image {
-                image
-                    .resizable()
-                    .scaledToFill()
-                    .frame(minWidth: 0, maxWidth: .infinity)
-                    .aspectRatio(1, contentMode: .fill)
-            } else {
-                ProgressView()
-                    .scaleEffect(0.5)
+        Color(.secondarySystemFill)
+            .overlay {
+                if let image {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.opacity)
+                }
             }
-        }
-        .task {
-            guard image == nil, let cache = cache else { return }
-            imageRequestID = await cache.requestImage(for: asset, targetSize: imageSize) { result in
-                Task {
-                    if let result = result {
-                        self.image = Image(uiImage: result.image!)
+            .clipped()
+            .accessibilityLabel(asset.accessibilityLabel)
+            .task(id: asset.id) {
+                guard image == nil, let cache else { return }
+                await cache.requestImage(for: asset, targetSize: imageSize) { result in
+                    guard let uiImage = result?.image else { return }
+                    Task { @MainActor in
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            self.image = Image(uiImage: uiImage)
+                        }
                     }
                 }
             }
-        }
     }
 }

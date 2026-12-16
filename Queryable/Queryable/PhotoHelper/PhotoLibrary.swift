@@ -20,7 +20,7 @@ class PhotoLibrary {
             return false
         case .limited:
             logger.warning("Photo library access limited.")
-            return false
+            return true
         case .restricted:
             logger.warning("Photo library access restricted.")
             return false

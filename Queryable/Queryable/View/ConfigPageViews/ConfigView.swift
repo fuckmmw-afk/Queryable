@@ -1,118 +1,187 @@
 //
-//  ConfigPage.swift
+//  ConfigView.swift
 //  Queryable
 //
-//  Created by Ke Fang on 2023/02/01.
+//  Settings: query translation, number of results, index, iCloud, journal, about.
 //
+
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ConfigView: View {
-    @State var showAboutText: Bool = false
-    @State var showAlbumPrivacyText: Bool = false
-    @State var showCrashReportText: Bool = false
-    @State var showCleanCache: Bool = false
-    @State var showTOPK_SIMSlider: Bool = false
-    @EnvironmentObject var photoSearcher: PhotoSearcher
-    @State private var sliderValue: Double = 120
+    let openIndex: () -> Void
+
+    @EnvironmentObject private var photoSearcher: PhotoSearcher
+    @ObservedObject private var log = AppLog.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @AppStorage(QuerySettings.rewriteKey) private var rewriteEnabled = true
+    @AppStorage(QuerySettings.rewriteEnglishKey) private var rewriteEnglish = false
+    @AppStorage("HAS_NETWORK_PERMISSION") private var allowICloud = false
+
+    @State private var resultsCount: Double = 120
+    @State private var testQuery = ""
+    @State private var testResult: String?
+    @State private var isTesting = false
+    @State private var copied = false
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
-                Section(header: Text("User Guide and Feedback")) {
-                    Label("About Queryable", systemImage: "book")
-                        .accessibilityAddTraits(.isButton)
-                        .onTapGesture {
-                            withAnimation {
-                                showAboutText.toggle()
-                            }
-                        }
-
-                    if showAboutText {
-                        Text("Queryable is a large language model (**LLMs**) that runs entirely locally. Thanks to its powerful understanding of images and text, you can easily find a particular photo from albums using any textual description related to the content of the photo, just like finding a needle in a haystack.\n\nUnlike other apps, Queryable supports complex, long descriptions: more precise descriptions yield more reliable results.\n\nQueryable supports English, French, German, Spanish and Italian input, but English works best.")
-                            .foregroundColor(.gray)
+                Section {
+                    Toggle(isOn: $rewriteEnabled) {
+                        Label("Понимать запросы на русском", systemImage: "character.bubble")
                     }
-
-
-                    Label("Album Privacy Concerns", systemImage: "photo")
-                        .accessibilityAddTraits(.isButton)
-                        .onTapGesture {
-                            withAnimation {
-                                showAlbumPrivacyText.toggle()
-                            }
+                    if rewriteEnabled {
+                        Toggle(isOn: $rewriteEnglish) {
+                            Label("Улучшать и английские", systemImage: "wand.and.stars")
                         }
-                    
-                    if showAlbumPrivacyText {
-                        Text("Queryable cares about your album privacy. \n\nThis is not just a promise: Queryable avoids all situations that require network connection and you can even run it smoothly under **flight mode**.\n\nYou will find that it **does not request your network permission**, and thus it is impossible to upload your album data to anywhere outside your phone.\n\nIn the latest version of Queryable, users are allowed to download iCloud photos. When the photo stored in iCloud and you click the download button, will the network request pop up. You can still refuse and run smoothly.\n\nSome specific compromises made because of offline:\n- Models are built into the app rather than downloaded online.\n- Paid instead of free + in-app purchase, the latter requires network.\n- Photos do not show location information, as this requires network.\n- The design of \"Review the App\" below.\n- ...\n\nThe creator of Queryable values privacy as much as you do.")
-                            .foregroundColor(.gray)
                     }
-                    
+                } header: {
+                    Text("Перевод запроса")
+                } footer: {
+                    Text("Модель поиска понимает только английский. Модель \(QueryRewriter.modelTitle) прямо на телефоне переписывает запрос в английское описание фото — по смыслу, а не дословно. Без интернета.")
+                }
 
-                    Label("Number of Results", systemImage: "circle.grid.2x1.right.filled")
-                        .onTapGesture {
-                            withAnimation {
-                                showTOPK_SIMSlider.toggle()
+                if rewriteEnabled {
+                    Section("Проверить перевод") {
+                        HStack {
+                            TextField("например, «мы на шашлыках»", text: $testQuery)
+                                .submitLabel(.go)
+                                .onSubmit(runTest)
+                            if isTesting {
+                                ProgressView()
+                            } else {
+                                Button("Перевести", action: runTest)
+                                    .disabled(testQuery.trimmingCharacters(in: .whitespaces).isEmpty)
                             }
                         }
-                    
-                    if showTOPK_SIMSlider {
-                        Slider(value: $sliderValue, in: 10...1000, step: 10)
-                            .padding(.horizontal)
-                            .accentColor(.primary)
-                            .labelsHidden()
-                            .onChange(of: sliderValue) { newValue in
+                        if let testResult {
+                            Text(testResult)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+
+                Section {
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text("Показывать фото")
+                            Spacer()
+                            Text("\(Int(resultsCount))")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $resultsCount, in: 20...1000, step: 20)
+                            .onChange(of: resultsCount) { _, newValue in
                                 photoSearcher.TOPK_SIM = Int(newValue)
                             }
-                        Text("Display number of results: \(photoSearcher.TOPK_SIM)")
-                            .foregroundColor(.gray)
                     }
-
-                    Label("Crashes & Feedback", systemImage: "ant")
-                        .onTapGesture {
-                            withAnimation {
-                                showCrashReportText.toggle()
-                            }
-                        }
-
-                    if showCrashReportText {
-                        Text("Queryable runs on the latest Core ML framework, some devices may experience crashes or abnormal search results.\n\nIf your device meets the requirements but still crashes, try the following:\n- Kill apps with high memory usage.\n- Turn off low power mode and try again.\n\nIf crashes still occur or if you have any suggestions, please contact me via:")
-                            .foregroundColor(.gray)
-                    }
-
-
+                } header: {
+                    Text("Результаты")
+                } footer: {
+                    Text("Сколько самых похожих фото показывать на один запрос.")
                 }
 
-                Section(header: Text("Feedback")) {
-                    FeedbackItemView(title: "Discord", subtitle:NSLocalizedString("discord/R3wNsqq3v5", comment: "Discord") , logoIcon: Image("DiscordIcon"), destination: URL(string: NSLocalizedString("https://discord.com/invite/R3wNsqq3v5", comment: "Discord URL"))!)
-                    
-                    FeedbackItemView(title: "Twitter", subtitle:NSLocalizedString("twitter.com/immazzystar", comment: "Twitter") , logoIcon: Image("TwitterAvatar"), destination: URL(string: NSLocalizedString("https://twitter.com/immazzystar", comment: "Twitter URL"))!)
-
-                    FeedbackItemView(title: "Github", subtitle:NSLocalizedString("github/Queryable", comment: "Github"), logoIcon: Image("GitHub"), destination: URL(string: NSLocalizedString("https://github.com/mazzzystar/Queryable/issues", comment: "Twitter URL"))!)
+                Section {
+                    LabeledContent("В индексе", value: "\(photoSearcher.indexedCount.formatted()) фото")
+                    if photoSearcher.totalUnIndexedPhotosNum > 0 {
+                        LabeledContent("Новых", value: photoSearcher.totalUnIndexedPhotosNum.formatted())
+                    }
+                    Button {
+                        openIndex()
+                    } label: {
+                        Label("Обновить индекс", systemImage: "arrow.clockwise")
+                    }
+                    Toggle(isOn: $allowICloud) {
+                        Label("Загружать оригиналы из iCloud", systemImage: "icloud.and.arrow.down")
+                    }
+                } header: {
+                    Text("Фото")
+                } footer: {
+                    Text("Интернет нужен только чтобы открыть в полном качестве фото, которое лежит в iCloud. Поиск и индексация работают без сети.")
                 }
-                
-                Section(header: Text("More App by This Developer")) {
-                    Link(destination: URL(string: NSLocalizedString("https://apps.apple.com/us/app/whisper-notes/id6447090616?platform=iphone", comment: "Whisper Notes app URL"))!, label: {
-                        HStack {
-                            Image("WhisperNotes")
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(width: 40, height: 40)
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-                            Text(NSLocalizedString("Whisper Notes: Text to Speech", comment: "Whisper Notes app name"))
+
+                Section {
+                    if log.lines.isEmpty {
+                        Text("Пусто")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(log.lines.suffix(30).reversed(), id: \.self) { line in
+                            Text(line)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
                         }
-                    })
-                    .foregroundColor(Color.primary)
+                    }
+                    HStack {
+                        Button(copied ? "Скопировано" : "Скопировать всё") {
+                            UIPasteboard.general.string = log.text
+                            copied = true
+                        }
+                        .disabled(log.lines.isEmpty)
+                        Spacer()
+                        Button("Очистить", role: .destructive) {
+                            log.clear()
+                        }
+                        .disabled(log.lines.isEmpty)
+                    }
+                    .buttonStyle(.borderless)
+                } header: {
+                    Text("Журнал")
+                } footer: {
+                    Text("Что модель сделала с запросами и сколько это заняло.")
+                }
+
+                Section("О приложении") {
+                    LabeledContent("Версия", value: appVersion)
+                    Link(destination: URL(string: "https://github.com/mazzzystar/Queryable")!) {
+                        Label("Queryable — исходный код (MIT)", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    Text("Поиск — MobileCLIP (Apple), перевод запросов — Qwen3 (Apache 2.0). Всё работает на устройстве.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
-        }.onAppear {
-            sliderValue = Double(photoSearcher.TOPK_SIM)
+            .navigationTitle("Настройки")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Label("Закрыть", systemImage: "xmark")
+                    }
+                }
+            }
         }
-        .navigationBarTitle("", displayMode: .inline)
+        .onAppear {
+            resultsCount = Double(photoSearcher.TOPK_SIM)
+        }
     }
-}
 
-struct ConfigView_Previews: PreviewProvider {
-    static var previews: some View {
-        ConfigView()
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+
+    private func runTest() {
+        let text = testQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isTesting else { return }
+        isTesting = true
+        testResult = nil
+        Task {
+            let started = Date()
+            let outcome = await QueryRewriter.shared.rewrite(text)
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            switch outcome {
+            case .success(let english):
+                testResult = "→ \(english)  ·  \(ms) мс"
+            case .failure(let error):
+                testResult = "Ошибка: \(QueryRewriter.describe(error))"
+            }
+            isTesting = false
+        }
     }
 }

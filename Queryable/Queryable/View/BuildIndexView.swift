@@ -2,95 +2,130 @@
 //  BuildIndexView.swift
 //  Queryable
 //
-//  Created by Ke Fang on 2022/12/16.
+//  Indexing screen: counts new photos, runs the image encoder over them, shows progress.
 //
 
 import SwiftUI
 
 struct BuildIndexView: View {
-    @Environment(\.colorScheme) var colorScheme
     @ObservedObject var photoSearcher: PhotoSearcher
+    let onDone: () -> Void
 
     var body: some View {
-        switch photoSearcher.buildIndexCode {
-        case .DEFAULT:
-            Text("")
-        case .LOADING_PHOTOS:
-            ProgressView() {
-                Text("Loading Photos...")
-            }
-        case .PHOTOS_LOADED:
-            StartBuildView(photoSearcher: photoSearcher)
-        case .LOADING_MODEL:
-            ProgressView() {
-                Text("Loading Model...")
-            }
-            .onAppear {
-                Task {
-                    await photoSearcher.loadImageIncoder()
-                }
-            }
-        case .IS_BUILDING_INDEX:
-            BuildingIndexView(photoSearcher: photoSearcher)
-                .onAppear {
-                    Task {
+        Group {
+            switch photoSearcher.buildIndexCode {
+            case .DEFAULT, .LOADING_PHOTOS:
+                ProgressView("Считаю фото…")
+            case .PHOTOS_LOADED:
+                StartBuildView(photoSearcher: photoSearcher, onDone: onDone)
+            case .LOADING_MODEL:
+                ProgressView("Загружаю модель…")
+                    .task {
+                        await photoSearcher.loadImageIncoder()
+                    }
+            case .IS_BUILDING_INDEX:
+                BuildingIndexView(photoSearcher: photoSearcher)
+                    .task {
                         UIApplication.shared.isIdleTimerDisabled = true
                         await photoSearcher.buildIndex()
                         UIApplication.shared.isIdleTimerDisabled = false
                     }
-                }
-        case .BUILD_FINISHED:
-            BuildFinishView(photoSearcher: photoSearcher)
-        default:
-            Text("")
+            case .BUILD_FINISHED:
+                BuildFinishView(photoSearcher: photoSearcher, onDone: onDone)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle("Индекс")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(photoSearcher.buildIndexCode == .IS_BUILDING_INDEX || photoSearcher.buildIndexCode == .LOADING_MODEL)
+        .task {
+            switch photoSearcher.buildIndexCode {
+            case .DEFAULT, .BUILD_FINISHED, .PHOTOS_LOADED:
+                await photoSearcher.fetchPhotos()
+            default:
+                break
+            }
         }
     }
 }
 
-
 struct StartBuildView: View {
-    @Environment(\.colorScheme) var colorScheme
     @ObservedObject var photoSearcher: PhotoSearcher
-    
-    var isDarkMode: Bool {
-        return colorScheme == .dark
-    }
-    
+    let onDone: () -> Void
+
+    private var newPhotos: Int { max(photoSearcher.totalUnIndexedPhotosNum, 0) }
+
     var body: some View {
-        VStack {
-            let start = "Total"
-            let end = "Photos need to be indexed."
-            Text("\(NSLocalizedString(start, comment: "")) \(photoSearcher.totalUnIndexedPhotosNum) \(NSLocalizedString(end, comment: ""))")
-            // Prevent Low Power Mode to avoid crash.
-            if ProcessInfo.processInfo.isLowPowerModeEnabled && photoSearcher.totalUnIndexedPhotosNum > 300 {
-                // Low Power Mode is enabled. Start reducing activity to conserve energy.
-                Text("* Please turn off Low Power Mode when build index.")
-                    .foregroundColor(.red)
-                    .scaledToFit()
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-            } else {
-                // Low Power Mode is not enabled.
-                
-            }
-            
-            HStack {
-                Text("Index Photos")
-                    .font(.title)
-                    .padding()
-                    .frame(minWidth: 200)
-                    .foregroundColor(isDarkMode ? .black : .white)
-                    .background(isDarkMode ? .white : .black)
-                    .cornerRadius(40)
-            }
-            .accessibilityHint("Press button to build index for all your photos, this may takes a few minutes, depending on the number of your unindexed photos")
-            .onTapGesture {
-                if photoSearcher.totalUnIndexedPhotosNum > 0 {
-                    photoSearcher.changeState(from: .PHOTOS_LOADED, to: .LOADING_MODEL)
+        ScrollView {
+            VStack(spacing: 22) {
+                if photoSearcher.photoAccessDenied {
+                    ContentUnavailableView {
+                        Label("Нет доступа к фото", systemImage: "lock.circle")
+                    } description: {
+                        Text("Разреши доступ к фото в Настройках iOS, иначе искать будет не по чему.")
+                    } actions: {
+                        Button("Открыть Настройки") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.glassProminent)
+                    }
                 } else {
-                    photoSearcher.changeState(from: .PHOTOS_LOADED, to: .BUILD_FINISHED)
+                    VStack(spacing: 6) {
+                        Text(newPhotos.formatted())
+                            .font(.system(size: 64, weight: .bold, design: .rounded))
+                            .contentTransition(.numericText())
+                        Text(newPhotos > 0 ? "фото ещё не в индексе" : "новых фото нет")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                        Text("Уже в индексе: \(photoSearcher.indexedCount.formatted())")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 30))
+
+                    if ProcessInfo.processInfo.isLowPowerModeEnabled && newPhotos > 300 {
+                        Label("Выключи режим энергосбережения — с ним индексация может прерваться.", systemImage: "battery.25percent")
+                            .font(.subheadline)
+                            .foregroundStyle(.orange)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Всё считается на телефоне, без интернета", systemImage: "wifi.slash")
+                        Label("Пока идёт индексация, не сворачивай приложение", systemImage: "iphone")
+                        Label("Примерно 1–3 минуты на каждые 1000 фото", systemImage: "timer")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if newPhotos > 0 {
+                        Button {
+                            photoSearcher.changeState(from: .PHOTOS_LOADED, to: .LOADING_MODEL)
+                        } label: {
+                            Text("Индексировать")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                    } else {
+                        Button {
+                            onDone()
+                        } label: {
+                            Text("К поиску")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
+                    }
                 }
             }
+            .padding()
         }
     }
 }
@@ -98,71 +133,62 @@ struct StartBuildView: View {
 struct BuildingIndexView: View {
     @ObservedObject var photoSearcher: PhotoSearcher
 
+    private var done: Int { max(photoSearcher.curIndexingNums, 0) }
+    private var total: Int { max(photoSearcher.totalUnIndexedPhotosNum, 1) }
+
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                Image(uiImage: photoSearcher.curShowingPhoto)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(height: geometry.size.height * 0.8)
+        VStack(spacing: 24) {
+            Image(uiImage: photoSearcher.curShowingPhoto)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 240, height: 240)
+                .clipShape(.rect(cornerRadius: 32))
+                .shadow(color: .black.opacity(0.15), radius: 20, y: 10)
+                .animation(.easeInOut(duration: 0.25), value: done)
 
-                VStack(spacing: 4) {
-                    let end = "Photos have been indexed."
-                    Text("\(photoSearcher.curIndexingNums+1)/\(photoSearcher.totalUnIndexedPhotosNum) \(NSLocalizedString(end, comment: ""))")
-
-                    Text(NSLocalizedString("Task runs entirely locally. Do not operate until completed.", comment: ""))
-                        .padding([.leading, .trailing])
-                        .foregroundColor(.gray)
-                        .font(.caption)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                }
-                .frame(height: geometry.size.height * 0.2)
+            VStack(spacing: 10) {
+                ProgressView(value: Double(min(done, total)), total: Double(total))
+                    .progressViewStyle(.linear)
+                Text("\(min(done, total).formatted()) из \(total.formatted())")
+                    .font(.headline.monospacedDigit())
+                    .contentTransition(.numericText())
+                Text("Индексация идёт на телефоне. Не сворачивай приложение, пока не закончится.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
+            .padding(20)
+            .glassEffect(.regular, in: .rect(cornerRadius: 26))
         }
+        .padding()
     }
 }
-
 
 struct BuildFinishView: View {
-    @Environment(\.presentationMode) var presentationMode
-    @Environment(\.colorScheme) var colorScheme
     @ObservedObject var photoSearcher: PhotoSearcher
-    
-    var isDarkMode: Bool {
-        return colorScheme == .dark
-    }
-    
-    var body: some View {
-        VStack {
-            Text("Build Finished.")
-                .accessibilityHint(Text("All photos have been indexed"))
-            HStack {
-                Text("Start Search")
-                    .font(.title)
-                    .padding()
-                    .frame(minWidth: 200)
-                    .foregroundColor(isDarkMode ? .black : .white)
-                    .background(isDarkMode ? .white : .black)
-                    .cornerRadius(40)
-            }
-            .accessibilityHint(Text("All photos have been indexed, click to search"))
-            .onTapGesture {
-                self.presentationMode.wrappedValue.dismiss()
-                self.photoSearcher.searchResultCode = .MODEL_PREPARED
-                if !self.photoSearcher.searchString.isEmpty {
-                    Task {
-                        self.photoSearcher.searchResultCode = .IS_SEARCHING
-                        await self.photoSearcher.search(with: self.photoSearcher.searchString)
-                    }
-                }
-            }
-        }
-    }
-}
+    let onDone: () -> Void
 
-struct BuildIndexView_Previews: PreviewProvider {
-    static var previews: some View {
-        BuildIndexView(photoSearcher: PhotoSearcher())
+    var body: some View {
+        VStack(spacing: 20) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 72))
+                .foregroundStyle(.green)
+                .symbolEffect(.bounce, value: photoSearcher.buildIndexCode)
+            Text("Готово")
+                .font(.largeTitle.bold())
+            Text("В индексе \(photoSearcher.indexedCount.formatted()) фото")
+                .foregroundStyle(.secondary)
+            Button {
+                photoSearcher.searchResultCode = .MODEL_PREPARED
+                onDone()
+            } label: {
+                Text("К поиску")
+                    .font(.headline)
+                    .frame(maxWidth: 260)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+        }
+        .padding()
     }
 }

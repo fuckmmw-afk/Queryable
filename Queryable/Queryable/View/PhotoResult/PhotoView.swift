@@ -2,395 +2,276 @@
 //  PhotoView.swift
 //  Queryable
 //
-//  Created by Ke Fang on 2022/12/26.
+//  Full photo with zoom; glass toolbar with share, favourite, similar photos, info, delete.
 //
-
-/*
-See the License.txt file for this sample’s licensing information.
-*/
 
 import SwiftUI
 import Photos
 
 struct PhotoView: View {
-    @AppStorage("HAS_NETWORK_PERMISSION") var HAS_NETWORK_PERMISSION: Bool = false
-    // the original photo page
-    var asset: PhotoAsset
-    var cache: CachedImageManager?
-    @State private var image: Image?
-    @State private var isFavorite = false
-    @State private var isLowerQuality = false
-    @State private var showInfo = false
-    @State private var showiCloud = false
-    @State private var showSimilarImage = false
-    @State private var infoIcon = "info.circle"
-    @State private var imageRequestID: PHImageRequestID?
+    let asset: PhotoAsset
     @ObservedObject var photoSearcher: PhotoSearcher
-    @Environment(\.dismiss) var dismiss
-    
+
+    @AppStorage("HAS_NETWORK_PERMISSION") private var allowICloud = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: UIImage?
+    @State private var isLowerQuality = false
+    @State private var isFavorite = false
+    @State private var showSimilar = false
+    @State private var showInfo = false
+    @State private var confirmDelete = false
+    @State private var requestID: PHImageRequestID?
+
     var body: some View {
-        VStack {
-            Group {
-                if let image = image {
-                    ZStack {
-                        VStack {
-                            Spacer()
-                            
-                            ZoomableScrollView {
-                                image
-                                    .resizable()
-                                    .scaledToFit()
-                                    .accessibilityLabel(asset.accessibilityLabel)
-                            }
-                            Text("\(asset.phAsset?.creationDate?.formatted(.dateTime.weekday().day().month().year().hour().minute().second()) ?? Date().formatted(.dateTime.day().month().year()) )")
-                                .font(.custom("AppleSDGothicNeo-Light", fixedSize: 16))
-                            
-                            Spacer()
-                            
-                            if showSimilarImage {
-                                Label("Swipe down to remove view below", systemImage: "arrow.down")
-                                    .font(.custom("AppleSDGothicNeo-Light", fixedSize: 16))
-                                    .foregroundColor(.gray)
-                                    .scaledToFit()
-                                    .minimumScaleFactor(0.5)
-                                    .lineLimit(1)
-                                
-                            } else {
-                                Label("Swipe up to search with this photo", systemImage: "arrow.up")
-                                    .font(.custom("AppleSDGothicNeo-Light", fixedSize: 16))
-                                    .accessibilityAddTraits(.isButton)
-                                    .accessibilityHint(Text("You can search with this photo to get more similar photos"))
-                                    .foregroundColor(.gray)
-                                    .scaledToFit()
-                                    .minimumScaleFactor(0.5)
-                                    .lineLimit(1)
-                            }
-                            
-                            Spacer()
-                            
-                        }
-                        .gesture(DragGesture(minimumDistance: 3.0, coordinateSpace: .local)
-                            .onEnded { value in
-                                print(value.translation)
-                                switch(value.translation.width, value.translation.height) {
-                                case (...0, -30...30): do {
-                                    print("left swipe");
-                                }
-                                case (0..., -30...30):  do {
-                                    print("right swipe");
-                                }
-                                case (-100...100, ...0): do {
-                                    print("up swipe")
-                                    
-                                    let impact = UIImpactFeedbackGenerator(style: .medium)
-                                    impact.impactOccurred()
-                                    
-                                    showSimilarImage = true
-                                    Task {
-                                        await photoSearcher.similarPhoto(with: asset)
-                                    }
-                                }
-                                case (-100...100, 0...):  do {
-                                    print("down swipe")
-                                    
-                                    let impact = UIImpactFeedbackGenerator(style: .medium)
-                                    impact.impactOccurred()
-                                    
-                                    if showSimilarImage {
-                                        showSimilarImage = false
-                                    } else {
-                                        dismiss()
-                                    }
-
-                                }
-                                    default:  print("no clue")
-                                }
-                            }
-                        )
-                        
-                        if HAS_NETWORK_PERMISSION && self.isLowerQuality {
-                            VStack {
-                                Spacer()
-                                HStack{
-                                    Spacer()
-                                    ProgressView()
-                                    Spacer()
-                                }
-                            }
-                        }
-                    }
-                    
-                } else {
-                    ProgressView()
+        ZStack {
+            if let image {
+                ZoomableScrollView {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .accessibilityLabel(asset.accessibilityLabel)
                 }
+            } else {
+                ProgressView()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-//            .ignoresSafeArea()
-//            .background(Color.secondary)
-//            .navigationTitle("Photo")
-//            .navigationBarTitleDisplayMode(.inline)
-            .task {
-                guard image == nil, let cache = cache else { return }
-                if HAS_NETWORK_PERMISSION {
-                    await cache.requestOptions.isNetworkAccessAllowed = true
-                }
-                imageRequestID = await cache.requestImage(for: asset, targetSize: PHImageManagerMaximumSize) { result in
-                    Task {
-                        if let result = result {
-                            self.image = Image(uiImage: result.image!)
-                            self.isLowerQuality = result.isLowerQuality
-                            self.isFavorite = asset.isFavorite
-                        }
-                    }
-                }
-            }
-            
-            if showSimilarImage {
+            if isLowerQuality && allowICloud {
                 VStack {
-                    if photoSearcher.isFindingSimilarPhotos {
-                        ProgressView() {
-                            Text("Finding similar photos...")
-                                .font(.custom("AppleSDGothicNeo-Light", fixedSize: 16))
-                        }
-                    } else {
-                        SimilarPhotoCollectionView(photoSearcher: photoSearcher)
-                    }
+                    Spacer()
+                    Label("Загружаю из iCloud…", systemImage: "icloud.and.arrow.down")
+                        .font(.footnote)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.bottom, 12)
                 }
             }
-            
-            if let image = image {
-                HStack {
-                    ShareLink(item: image, preview: SharePreview(photoSearcher.searchString, image: image))
-                        .font(.system(size: 23))
-                        .labelStyle(.iconOnly)
-                    Spacer()
-                    
-                    
-                    // TODO: add a function that let user add top result for a keyword.
-                    /**
-                    Button {
-                        Task {
-                            await asset.setIsFavorite(!asset.isFavorite)
-                        }
-                    } label: {
-                        Label("star", systemImage: asset.hasStared ? "star.fill" : "star")
-                            .font(.system(size: 23))
-                            .labelStyle(.iconOnly)
-                    }
-                    Spacer()
-                     */
-                    
-                    if !HAS_NETWORK_PERMISSION && self.isLowerQuality {
-                        Button {
-                            showInfo = false
-                            infoIcon = "info.circle"
-                            showiCloud = !showiCloud
-                            Task {
-                                if self.isLowerQuality {
-                                    // grant wireless data
-                                    await cache!.requestOptions.isNetworkAccessAllowed = true
-                                    if await cache!.requestOptions.isNetworkAccessAllowed == true {
-                                        HAS_NETWORK_PERMISSION = true
-                                    }
-                                    
-                                    imageRequestID = await cache!.requestImage(for: asset, targetSize: PHImageManagerMaximumSize) { result in
-                                        Task {
-                                            if let result = result {
-                                                self.image = Image(uiImage: result.image!)
-                                                self.isLowerQuality = result.isLowerQuality
-                                            }
-                                        }
-                                    }
-                                    
-                                }
-                            }
-                        } label: {
-                            Label("iCloud", systemImage: "icloud.and.arrow.down")
-                                .font(.system(size: 23))
-                                .labelStyle(.iconOnly)
-                        }
-                        Spacer()
-                    }
-                    
-                    if HAS_NETWORK_PERMISSION {
-                        Button {
-                            showInfo = false
-                            infoIcon = "info.circle"
-                            
-                            self.isFavorite = !self.isFavorite
-                            Task {
-                                await asset.setIsFavorite(!asset.isFavorite)
-                            }
-                        } label: {
-                            Label("Favorite", systemImage: self.isFavorite ? "heart.fill" : "heart")
-                                .font(.system(size: 23))
-                                .labelStyle(.iconOnly)
-                        }
-                        Spacer()
-                    }
-                    
-                    Button {
-                        showiCloud = false
-                        showInfo = !showInfo
-                        if infoIcon == "info.circle" {
-                            infoIcon = "info.circle.fill"
-                        } else{
-                            infoIcon = "info.circle"
-                        }
-                    } label: {
-                        Label("Info", systemImage: infoIcon)
-                            .font(.system(size: 23))
-                            .labelStyle(.iconOnly)
-                    }
-                    Spacer()
-                    
-                    Button {
-                        Task {
-                            await asset.delete()
-                            await MainActor.run {
-                                dismiss()
-                            }
-                            await photoSearcher.deleteEmbeddingByAsset(asset: asset)
-                        }
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                            .font(.system(size: 23))
-                            .labelStyle(.iconOnly)
-                    }
-                }
-                .padding()
-                .overlay(alignment: .center) {
-                    if showInfo {
-                        if self.isLowerQuality {
-                            VStack(alignment: .leading) {
-                                Label("This photo is in iCloud.\nFor privacy, Queryable is designed to run offline. If you don't want it to have network access, you can find this photo in the album by date.", systemImage: "exclamationmark.icloud.fill")
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(10)
-                            .background(Color.yellow)
-                            .foregroundColor(.black)
-                            .cornerRadius(10)
-                            .padding(10)
-                            .offset(x: 0, y: -120)
-                            
-                        } else {
-                            VStack(alignment: .leading) {
-                                Label("This photo is stored locally.", systemImage: "checkmark.circle.fill")
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(10)
-                            .background(Color.weakgreen)
-                            .foregroundColor(.black)
-                            .cornerRadius(10)
-                            .padding(10)
-                            .offset(x: 0, y: -90)
-                        
-                        }
-                        
-                    }
-                    
-                    if showiCloud {
-                        VStack(alignment: .leading) {
-                            Label("Allow access to wireless data to download photo from iCloud. If you have privacy concerns, you can still use Queryable offline.", systemImage: "wifi")
-                                .fixedSize(horizontal: false, vertical: true)
-                            Label("After authorization is complete, please exit the app and restart it.", systemImage: "arrow.clockwise")
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(10)
-                        .background(Color.yellow)
-                        .foregroundColor(.black)
-                        .cornerRadius(10)
-                        .padding(10)
-                        .offset(x: 0, y: -110)
-//                        .offset(x: 0, y: -90)
-                    }
-                    
-                }
-            }
-            
         }
-        .navigationBarTitle("", displayMode: .inline)
-    }
-    
-    private func buttonsView() -> some View {
-        HStack(spacing: 60) {
-//            Button {
-//                Task {
-//                    await asset.setIsFavorite(!asset.isFavorite)
-//                }
-//            } label: {
-//                Label("Favorite", systemImage: asset.isFavorite ? "heart.fill" : "heart")
-//                    .font(.system(size: 24))
-//            }
-
-            Text("Date: \(asset.phAsset?.creationDate ?? Date())")
-            Button {
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle(dateTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let image {
+                ToolbarItem(placement: .bottomBar) {
+                    ShareLink(item: Image(uiImage: image), preview: SharePreview("Фото", image: Image(uiImage: image)))
+                }
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItemGroup(placement: .bottomBar) {
+                Button {
+                    isFavorite.toggle()
+                    let newValue = isFavorite
+                    Task { await asset.setIsFavorite(newValue) }
+                } label: {
+                    Label("Избранное", systemImage: isFavorite ? "heart.fill" : "heart")
+                }
+                Button {
+                    showSimilar = true
+                    Task { await photoSearcher.similarPhoto(with: asset) }
+                } label: {
+                    Label("Похожие", systemImage: "square.grid.3x3.topleft.filled")
+                }
+                Button {
+                    showInfo = true
+                } label: {
+                    Label("Информация", systemImage: "info.circle")
+                }
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button(role: .destructive) {
+                    confirmDelete = true
+                } label: {
+                    Label("Удалить", systemImage: "trash")
+                }
+            }
+        }
+        .confirmationDialog("Удалить фото из галереи?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Удалить", role: .destructive) {
                 Task {
                     await asset.delete()
-                    await MainActor.run {
-                        dismiss()
-                    }
                     await photoSearcher.deleteEmbeddingByAsset(asset: asset)
+                    dismiss()
                 }
-            } label: {
-                Label("Delete", systemImage: "trash")
-                    .font(.system(size: 23))
             }
         }
-        .buttonStyle(.plain)
-        .labelStyle(.iconOnly)
-        .padding(EdgeInsets(top: 20, leading: 30, bottom: 20, trailing: 30))
-        .background(Color.secondary.colorInvert())
-        .cornerRadius(15)
+        .sheet(isPresented: $showSimilar) {
+            SimilarPhotosSheet(photoSearcher: photoSearcher)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showInfo) {
+            PhotoInfoSheet(asset: asset, isInCloudOnly: isLowerQuality, allowICloud: $allowICloud) {
+                load()
+            }
+            .presentationDetents([.medium])
+        }
+        .task {
+            isFavorite = asset.isFavorite
+            load()
+        }
+    }
+
+    private var dateTitle: String {
+        guard let date = asset.phAsset?.creationDate else { return "" }
+        return date.formatted(.dateTime.day().month(.wide).year())
+    }
+
+    private func load() {
+        let cache = photoSearcher.photoCollection.cache
+        let allow = allowICloud
+        Task {
+            if let requestID {
+                await cache.cancelImageRequest(for: requestID)
+            }
+            requestID = await cache.requestFullImage(for: asset, allowNetwork: allow) { result in
+                Task { @MainActor in
+                    guard let result, let image = result.image else { return }
+                    self.image = image
+                    self.isLowerQuality = result.isLowerQuality
+                }
+            }
+        }
+    }
+}
+
+struct PhotoInfoSheet: View {
+    let asset: PhotoAsset
+    let isInCloudOnly: Bool
+    @Binding var allowICloud: Bool
+    let reload: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let date = asset.phAsset?.creationDate {
+                    LabeledContent("Дата", value: date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute()))
+                }
+                if let phAsset = asset.phAsset {
+                    LabeledContent("Размер", value: "\(phAsset.pixelWidth) × \(phAsset.pixelHeight)")
+                }
+                Section {
+                    if isInCloudOnly && !allowICloud {
+                        Label("Оригинал в iCloud, показана копия низкого качества.", systemImage: "icloud")
+                    } else {
+                        Label("Фото в полном качестве.", systemImage: "checkmark.circle")
+                    }
+                    Toggle("Загружать оригиналы из iCloud", isOn: $allowICloud)
+                        .onChange(of: allowICloud) { _, newValue in
+                            if newValue { reload() }
+                        }
+                } footer: {
+                    Text("Поиск всегда работает без сети. Интернет нужен только чтобы скачать оригинал фото, которое лежит в iCloud.")
+                }
+            }
+            .navigationTitle("Информация")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+struct SimilarPhotosSheet: View {
+    @ObservedObject var photoSearcher: PhotoSearcher
+    @Environment(\.displayScale) private var displayScale
+    private let columns = [GridItem(.adaptive(minimum: 100, maximum: 180), spacing: 3)]
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if photoSearcher.isFindingSimilarPhotos {
+                    ProgressView("Ищу похожие…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if photoSearcher.similarPhotoAssets.isEmpty {
+                    ContentUnavailableView("Нет похожих", systemImage: "photo.on.rectangle", description: Text("Этого фото ещё нет в индексе."))
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 3) {
+                            ForEach(photoSearcher.similarPhotoAssets.dropFirst()) { asset in
+                                NavigationLink(value: asset) {
+                                    Color.clear
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .overlay {
+                                            PhotoItemView(asset: asset, cache: photoSearcher.photoCollection.cache, imageSize: thumbSize)
+                                        }
+                                        .clipShape(.rect(cornerRadius: 6))
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(3)
+                    }
+                }
+            }
+            .navigationTitle("Похожие фото")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: PhotoAsset.self) { asset in
+                PhotoView(asset: asset, photoSearcher: photoSearcher)
+            }
+        }
+    }
+
+    private var thumbSize: CGSize {
+        let side = 180 * min(displayScale, 3)
+        return CGSize(width: side, height: side)
     }
 }
 
 struct ZoomableScrollView<Content: View>: UIViewRepresentable {
-  private var content: Content
+    private var content: Content
 
-  init(@ViewBuilder content: () -> Content) {
-    self.content = content()
-  }
-
-  func makeUIView(context: Context) -> UIScrollView {
-    // set up the UIScrollView
-    let scrollView = UIScrollView()
-    scrollView.delegate = context.coordinator  // for viewForZooming(in:)
-    scrollView.maximumZoomScale = 20
-    scrollView.minimumZoomScale = 1
-    scrollView.bouncesZoom = true
-
-    // create a UIHostingController to hold our SwiftUI content
-    let hostedView = context.coordinator.hostingController.view!
-    hostedView.translatesAutoresizingMaskIntoConstraints = true
-    hostedView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    hostedView.frame = scrollView.bounds
-    scrollView.addSubview(hostedView)
-
-    return scrollView
-  }
-
-  func makeCoordinator() -> Coordinator {
-    return Coordinator(hostingController: UIHostingController(rootView: self.content))
-  }
-
-  func updateUIView(_ uiView: UIScrollView, context: Context) {
-    // update the hosting controller's SwiftUI content
-    context.coordinator.hostingController.rootView = self.content
-    assert(context.coordinator.hostingController.view.superview == uiView)
-  }
-
-  // MARK: - Coordinator
-
-  class Coordinator: NSObject, UIScrollViewDelegate {
-    var hostingController: UIHostingController<Content>
-
-    init(hostingController: UIHostingController<Content>) {
-      self.hostingController = hostingController
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
     }
 
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-      return hostingController.view
+    func makeUIView(context: Context) -> UIScrollView {
+        let scrollView = UIScrollView()
+        scrollView.delegate = context.coordinator
+        scrollView.maximumZoomScale = 20
+        scrollView.minimumZoomScale = 1
+        scrollView.bouncesZoom = true
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.showsHorizontalScrollIndicator = false
+
+        let hostedView = context.coordinator.hostingController.view!
+        hostedView.backgroundColor = .clear
+        hostedView.translatesAutoresizingMaskIntoConstraints = true
+        hostedView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        hostedView.frame = scrollView.bounds
+        scrollView.addSubview(hostedView)
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTapped(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+        return scrollView
     }
-  }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(hostingController: UIHostingController(rootView: content))
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.hostingController.rootView = content
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var hostingController: UIHostingController<Content>
+
+        init(hostingController: UIHostingController<Content>) {
+            self.hostingController = hostingController
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            hostingController.view
+        }
+
+        @objc func doubleTapped(_ gesture: UITapGestureRecognizer) {
+            guard let scrollView = gesture.view as? UIScrollView else { return }
+            if scrollView.zoomScale > 1 {
+                scrollView.setZoomScale(1, animated: true)
+            } else {
+                let point = gesture.location(in: hostingController.view)
+                let size = CGSize(width: scrollView.bounds.width / 3, height: scrollView.bounds.height / 3)
+                scrollView.zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), animated: true)
+            }
+        }
+    }
 }

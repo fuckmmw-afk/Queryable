@@ -81,6 +81,28 @@ actor CachedImageManager {
         return requestID
     }
     
+    /// Full-size request for the photo viewer; iCloud download only when allowed.
+    @discardableResult
+    func requestFullImage(for asset: PhotoAsset, allowNetwork: Bool, completion: @escaping ((image: UIImage?, isLowerQuality: Bool)?) -> Void) -> PHImageRequestID? {
+        guard let phAsset = asset.phAsset else {
+            completion(nil)
+            return nil
+        }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.isNetworkAccessAllowed = allowNetwork
+        let size = CGSize(width: 2400, height: 2400)
+        return imageManager.requestImage(for: phAsset, targetSize: size, contentMode: .aspectFit, options: options) { image, info in
+            if let image {
+                let degraded = (info?[PHImageResultIsDegradedKey] as? NSNumber)?.boolValue ?? false
+                let inCloud = (info?[PHImageResultIsInCloudKey] as? NSNumber)?.boolValue ?? false
+                completion((image: image, isLowerQuality: degraded || (inCloud && !allowNetwork)))
+            } else {
+                completion(nil)
+            }
+        }
+    }
+
     func cancelImageRequest(for requestID: PHImageRequestID) {
         imageManager.cancelImageRequest(requestID)
     }

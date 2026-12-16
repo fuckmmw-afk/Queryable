@@ -3,25 +3,101 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLIP_MODELS_URL: https://github.com/fuckmmw-afk/Queryable/releases/download/models-v1/mobileclip-s2-coreml.zip
+  CLIP_MODELS_SHA256: 99e990616620a5e0cfd7c605a0b3c4fc901863f3b7693f8397f9bd2d9b3ab348
+  LLM_REPO: mlx-community/Qwen3-1.7B-4bit
+  LLM_REVISION: 3b1b1768f8f8cf8351c712464f906e86c2b8269e
+
 jobs:
   ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -vi beta | sort -V | tail -1)
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE"; fi
+          xcodebuild -version
+
+      - name: Metal toolchain (MLX)
+        run: xcodebuild -showComponent MetalToolchain || xcodebuild -downloadComponent MetalToolchain || true
+
+      - name: Models
+        run: |
+          set -e
+          curl -fsSL -o /tmp/clip.zip "$CLIP_MODELS_URL"
+          echo "$CLIP_MODELS_SHA256  /tmp/clip.zip" | shasum -a 256 -c -
+          (cd Queryable/Queryable/CoreMLModels && unzip -q /tmp/clip.zip)
+          ls Queryable/Queryable/CoreMLModels
+          LLM=Queryable/Queryable/QueryLLM
+          mkdir -p "$LLM"
+          for f in config.json model.safetensors model.safetensors.index.json tokenizer.json tokenizer_config.json vocab.json merges.txt special_tokens_map.json added_tokens.json; do
+            curl -fsSL -o "$LLM/$f" "https://huggingface.co/$LLM_REPO/resolve/$LLM_REVISION/$f"
+          done
+          ls -la "$LLM"
+
+      - name: Install XcodeGen
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-${{ hashFiles('project.yml') }}
+
       - name: Build
         run: |
-          set -o pipefail
-          xcodebuild -project Queryable/Queryable.xcodeproj -target Queryable \
-            -configuration Release -sdk iphoneos \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            SYMROOT="$PWD/build" | tail -60
+          mkdir -p build
+          xcodebuild build \
+            -project Queryable.xcodeproj \
+            -scheme Queryable \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            | tee build/xcodebuild.log | grep -E "error:|warning: .*(Queryable/Queryable)|BUILD (SUCCEEDED|FAILED)|^\*\*" || true
+          grep -q "BUILD SUCCEEDED" build/xcodebuild.log
+
       - name: Package
         run: |
-          mkdir -p out/Payload
-          cp -R build/Release-iphoneos/Queryable.app out/Payload/
-          cd out && zip -qry Queryable-unsigned.ipa Payload
-          ls -la
+          APP=build/DerivedData/Build/Products/Release-iphoneos/Queryable.app
+          test -f "$APP/QueryLLM/model.safetensors"
+          test -d "$APP/CoreMLModels/TextEncoder_mobileCLIP_s2.mlmodelc"
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../Queryable-unsigned.ipa Payload)
+          ls -lh build/Queryable-unsigned.ipa
+          du -sh "$APP"/*  | sort -h | tail -8
+
       - uses: actions/upload-artifact@v4
         with:
           name: queryable-ipa
-          path: out/Queryable-unsigned.ipa
+          path: build/Queryable-unsigned.ipa
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore

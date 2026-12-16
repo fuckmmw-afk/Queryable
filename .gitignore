@@ -1,0 +1,5 @@
+Queryable.xcodeproj/
+Queryable/Info.plist
+Queryable/Queryable/QueryLLM/
+Queryable/Queryable/CoreMLModels/*.mlmodelc/
+build/

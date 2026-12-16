@@ -50,6 +50,21 @@ class PhotoSearcher: ObservableObject {
     @Published var searchResultPhotoAssets = [PhotoAsset]()
     @Published var searchString: String = ""
 
+    /// What the user typed for the current search.
+    @Published var typedQuery: String = ""
+    /// The English text that went to CLIP when it differs from what was typed.
+    @Published var modelQuery: String?
+    /// Why the query was searched as typed (rewrite failed).
+    @Published var rewriteFailure: String?
+    @Published var isRewritingQuery = false
+    /// Photos access was refused (or limited to nothing).
+    @Published var photoAccessDenied = false
+    @Published private(set) var indexedCount: Int = 0
+
+    private var queryGeneration = 0
+    private var isTextEncoderReady = false
+    private var pendingQuery: String?
+
     private(set) var savedEmbedding = [String: MLMultiArray]()
     private(set) var buildingEmbedding = [String: MLMultiArray]()
     private var curIndexingPhoto: UIImage = UIImage(systemName: "photo")!
@@ -124,6 +139,74 @@ class PhotoSearcher: ObservableObject {
         if !self.savedEmbedding.isEmpty {
             self.searchResultCode = .MODEL_PREPARED
         }
+        self.indexedCount = self.savedEmbedding.count
+        self.isTextEncoderReady = true
+
+        if let pending = pendingQuery {
+            pendingQuery = nil
+            await submit(query: pending)
+        } else if QuerySettings.rewriteEnabled {
+            Task.detached(priority: .utility) {
+                await QueryRewriter.shared.preload()
+            }
+        }
+    }
+
+    /// Entry point for a search typed by the user: rewrites the query into English
+    /// with the on-device LLM when needed, then runs the CLIP search.
+    func submit(query raw: String) async {
+        let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        queryGeneration += 1
+        let generation = queryGeneration
+
+        typedQuery = query
+        modelQuery = nil
+        rewriteFailure = nil
+        RecentQueries.add(query)
+
+        guard isTextEncoderReady else {
+            pendingQuery = query
+            return
+        }
+        if savedEmbedding.isEmpty {
+            searchResultCode = .NEVER_INDEXED
+            return
+        }
+
+        searchResultPhotoAssets = []
+        searchResultCode = .IS_SEARCHING
+        var english = query
+        if QueryRewriter.shouldRewrite(query) {
+            isRewritingQuery = true
+            let outcome = await QueryRewriter.shared.rewrite(query)
+            guard generation == queryGeneration else { return }
+            isRewritingQuery = false
+            switch outcome {
+            case .success(let text):
+                english = text
+                if text.caseInsensitiveCompare(query) != .orderedSame {
+                    modelQuery = text
+                }
+            case .failure(let error):
+                rewriteFailure = QueryRewriter.describe(error)
+            }
+        }
+        guard generation == queryGeneration else { return }
+        await search(with: english)
+    }
+
+    /// Back to the start screen (search field cleared).
+    func resetSearch() {
+        queryGeneration += 1
+        isRewritingQuery = false
+        typedQuery = ""
+        modelQuery = nil
+        rewriteFailure = nil
+        searchResultPhotoAssets = []
+        if isTextEncoderReady {
+            searchResultCode = savedEmbedding.isEmpty ? .NEVER_INDEXED : .MODEL_PREPARED
+        }
     }
 
     func fetchPhotos() async {
@@ -133,8 +216,10 @@ class PhotoSearcher: ObservableObject {
         await self.photoCollection.cache.requestOptions.isNetworkAccessAllowed = false
 
         let authorized = await PhotoLibrary.checkAuthorization()
+        self.photoAccessDenied = !authorized
         guard authorized else {
             logger.error("Photo library access was not authorized.")
+            self.buildIndexCode = .PHOTOS_LOADED
             return
         }
 
@@ -148,13 +233,13 @@ class PhotoSearcher: ObservableObject {
             logger.error("Failed to load photo collection: \(error.localizedDescription)")
         }
 
-        if self.totalPhotosNum > 0 {
-            self.buildIndexCode = .PHOTOS_LOADED
-        }
+        self.buildIndexCode = .PHOTOS_LOADED
     }
 
     func loadImageIncoder() async {
         self.buildIndexCode = .LOADING_MODEL
+        // Indexing needs the memory: drop the query LLM until the next search.
+        await QueryRewriter.shared.unload()
         guard let path = Bundle.main.path(forResource: "CoreMLModels", ofType: nil, inDirectory: nil) else {
             fatalError("Fatal error: failed to find the CoreML models.")
         }
@@ -319,6 +404,7 @@ class PhotoSearcher: ObservableObject {
 
         // Update GPU index with new embeddings
         gpuSearch?.addEmbeddings(new_indexed_results)
+        self.indexedCount = self.savedEmbedding.count
     }
 
     /**
@@ -326,6 +412,7 @@ class PhotoSearcher: ObservableObject {
      */
     func buildIndex() async {
         self.buildingEmbedding = [String: MLMultiArray]()
+        self.curIndexingNums = 0
 
         // set network authorization
         await self.photoCollection.cache.requestOptions.isNetworkAccessAllowed = false
@@ -370,6 +457,8 @@ class PhotoSearcher: ObservableObject {
         self.imageEncoder = nil
         self.buildIndexCode = .BUILD_FINISHED
         self.totalUnIndexedPhotosNum = 0
+        self.unIndexedPhotos = []
+        self.indexedCount = self.savedEmbedding.count
 
         clearCache()
     }
@@ -412,6 +501,7 @@ class PhotoSearcher: ObservableObject {
                 }
                 embeddingStore.markDeleted(deletedKeys)
                 gpuSearch?.removeEmbeddings(Set(deletedKeys))
+                self.indexedCount = self.savedEmbedding.count
                 print("\(deletedKeys.count) keys in savedEmbedding has been deleted.")
             }
             print("\(startingTime.timeIntervalSinceNow * -1) seconds used for cleanup.")
@@ -449,7 +539,7 @@ class PhotoSearcher: ObservableObject {
             print("\(startingTime.timeIntervalSinceNow * -1) seconds used for CPU search \(self.savedEmbedding.count) embeddings.")
         }
 
-        self.searchResultCode = .HAS_RESULT
+        self.searchResultCode = self.searchResultPhotoAssets.isEmpty ? .NO_RESULT : .HAS_RESULT
     }
 
 
