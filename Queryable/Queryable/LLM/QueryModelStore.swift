@@ -203,7 +203,7 @@ final class QueryModelStore: ObservableObject {
                 } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
                     throw CancellationError()
                 } catch let error as URLError {
-                    resumeData = error.downloadResumeData
+                    resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
                     lastError = error
                     AppLog.shared.append("\(file.name) с «\(source.name)», попытка \(attempt): \(error.localizedDescription)")
                 } catch {
