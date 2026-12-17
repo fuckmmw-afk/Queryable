@@ -15,6 +15,8 @@ struct HomeView: View {
     @Binding var showIndex: Bool
     let onPick: (String) -> Void
     @State private var recent: [String] = RecentQueries.all
+    @ObservedObject private var modelStore = QueryModelStore.shared
+    @AppStorage(QuerySettings.rewriteKey) private var rewriteEnabled = true
 
     private let ideas = [
         "кот спит на подоконнике", "закат на море", "скрин переписки",
@@ -27,6 +29,10 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 IndexStatusCard(searcher: searcher, showIndex: $showIndex)
+
+                if rewriteEnabled && modelStore.state != .installed {
+                    ModelDownloadCard(store: modelStore)
+                }
 
                 if !recent.isEmpty {
                     ChipSection(title: "Недавние", items: recent, systemImage: "clock.arrow.circlepath", onPick: onPick) {
@@ -297,6 +303,7 @@ struct ResultsGrid: View {
 /// Shows what was actually searched when the query was rewritten.
 struct QueryHeader: View {
     @ObservedObject var searcher: PhotoSearcher
+    @ObservedObject private var modelStore = QueryModelStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -317,10 +324,76 @@ struct QueryHeader: View {
                 .accessibilityLabel("Искал как: \(english)")
             }
             if let failure = searcher.rewriteFailure {
-                Label("Запрос не переведён, искал как есть: \(failure)", systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
+                if modelStore.state == .installed {
+                    Label("Запрос не переведён, искал как есть: \(failure)", systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                } else {
+                    ModelDownloadCard(store: modelStore)
+                }
             }
         }
+    }
+}
+
+// MARK: - Translation model download
+
+/// Offers the one-time download of the translation model and shows its progress.
+struct ModelDownloadCard: View {
+    @ObservedObject var store: QueryModelStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Поиск по-русски", systemImage: "character.bubble")
+                .font(.headline)
+            switch store.state {
+            case .downloading:
+                ProgressView(value: store.progress)
+                HStack {
+                    Text(ModelSizeText.progress(store.receivedBytes))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Отменить", role: .cancel) { store.cancel() }
+                        .font(.subheadline)
+                }
+                Text("Не сворачивай приложение, пока качается. Источник: \(store.sourceName)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            case .installed:
+                Label("Модель скачана", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            case .notInstalled, .failed:
+                Text("Модель поиска понимает только английский. Скачай модель перевода (\(ModelSizeText.total), один раз) — она будет переводить запросы прямо на телефоне, без интернета.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if case .failed(let message) = store.state {
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+                Button {
+                    store.download()
+                } label: {
+                    Text(store.state == .notInstalled ? "Скачать" : "Повторить")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
+        .padding(18)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .animation(.default, value: store.state)
+    }
+}
+
+enum ModelSizeText {
+    static var total: String {
+        ByteCountFormatter.string(fromByteCount: QueryModelStore.totalBytes, countStyle: .file)
+    }
+
+    static func progress(_ received: Int64) -> String {
+        "\(ByteCountFormatter.string(fromByteCount: received, countStyle: .file)) из \(total)"
     }
 }

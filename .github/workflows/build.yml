@@ -11,8 +11,6 @@ concurrency:
 env:
   CLIP_MODELS_URL: https://github.com/fuckmmw-afk/Queryable/releases/download/models-v1/mobileclip-s2-coreml.zip
   CLIP_MODELS_SHA256: 99e990616620a5e0cfd7c605a0b3c4fc901863f3b7693f8397f9bd2d9b3ab348
-  LLM_REPO: mlx-community/Qwen3-1.7B-4bit
-  LLM_REVISION: 3b1b1768f8f8cf8351c712464f906e86c2b8269e
 
 jobs:
   ipa:
@@ -37,12 +35,6 @@ jobs:
           echo "$CLIP_MODELS_SHA256  /tmp/clip.zip" | shasum -a 256 -c -
           (cd Queryable/Queryable/CoreMLModels && unzip -q /tmp/clip.zip)
           ls Queryable/Queryable/CoreMLModels
-          LLM=Queryable/Queryable/QueryLLM
-          mkdir -p "$LLM"
-          for f in config.json model.safetensors model.safetensors.index.json tokenizer.json tokenizer_config.json vocab.json merges.txt special_tokens_map.json added_tokens.json; do
-            curl -fsSL -o "$LLM/$f" "https://huggingface.co/$LLM_REPO/resolve/$LLM_REVISION/$f"
-          done
-          ls -la "$LLM"
 
       - name: Install XcodeGen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -79,7 +71,6 @@ jobs:
       - name: Package
         run: |
           APP=build/DerivedData/Build/Products/Release-iphoneos/Queryable.app
-          test -f "$APP/QueryLLM/model.safetensors"
           test -d "$APP/CoreMLModels/TextEncoder_mobileCLIP_s2.mlmodelc"
           rm -rf build/ipa && mkdir -p build/ipa/Payload
           cp -R "$APP" build/ipa/Payload/

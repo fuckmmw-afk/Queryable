@@ -32,8 +32,6 @@ enum QuerySettings {
 actor QueryRewriter {
     static let shared = QueryRewriter()
 
-    /// Folder inside the app bundle with config.json, tokenizer files and model.safetensors.
-    static let bundleFolderName = "QueryLLM"
     /// Shown in Settings.
     static let modelTitle = QueryPrompt.modelTitle
 
@@ -43,7 +41,7 @@ actor QueryRewriter {
 
         var errorDescription: String? {
             switch self {
-            case .missingModel: return "В приложении нет модели перевода (папка QueryLLM)."
+            case .missingModel: return "Модель перевода не скачана — скачай её в Настройках."
             case .emptyAnswer: return "Модель вернула пустой ответ."
             }
         }
@@ -71,10 +69,11 @@ actor QueryRewriter {
     }
 
     nonisolated static var modelFolder: URL? {
-        Bundle.main.url(forResource: bundleFolderName, withExtension: nil)
+        QueryModelStore.installedFolder
     }
 
     func preload() async {
+        guard Self.modelFolder != nil else { return }
         do {
             _ = try await loadedContainer()
         } catch {

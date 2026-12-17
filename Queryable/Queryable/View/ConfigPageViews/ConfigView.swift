@@ -12,6 +12,8 @@ struct ConfigView: View {
 
     @EnvironmentObject private var photoSearcher: PhotoSearcher
     @ObservedObject private var log = AppLog.shared
+    @ObservedObject private var modelStore = QueryModelStore.shared
+    @State private var confirmModelDelete = false
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(QuerySettings.rewriteKey) private var rewriteEnabled = true
@@ -39,10 +41,55 @@ struct ConfigView: View {
                 } header: {
                     Text("Перевод запроса")
                 } footer: {
-                    Text("Модель поиска понимает только английский. Модель \(QueryRewriter.modelTitle) прямо на телефоне переписывает запрос в английское описание фото — по смыслу, а не дословно. Без интернета.")
+                    Text("Модель поиска понимает только английский. Модель \(QueryRewriter.modelTitle) прямо на телефоне переписывает запрос в английское описание фото — по смыслу, а не дословно. Интернет нужен только чтобы один раз скачать модель.")
                 }
 
                 if rewriteEnabled {
+                    Section {
+                        switch modelStore.state {
+                        case .installed:
+                            LabeledContent(QueryRewriter.modelTitle, value: "скачана · \(ModelSizeText.total)")
+                            Button("Удалить модель", role: .destructive) {
+                                confirmModelDelete = true
+                            }
+                        case .downloading:
+                            VStack(alignment: .leading, spacing: 8) {
+                                ProgressView(value: modelStore.progress)
+                                Text("\(ModelSizeText.progress(modelStore.receivedBytes)) · \(modelStore.sourceName)")
+                                    .font(.footnote.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("Отменить", role: .destructive) {
+                                modelStore.cancel()
+                            }
+                        case .notInstalled, .failed:
+                            LabeledContent(QueryRewriter.modelTitle, value: "не скачана")
+                            if case .failed(let message) = modelStore.state {
+                                Text(message)
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                            }
+                            Button {
+                                modelStore.download()
+                            } label: {
+                                Label("Скачать (\(ModelSizeText.total))", systemImage: "arrow.down.circle")
+                            }
+                        }
+                    } header: {
+                        Text("Модель перевода")
+                    } footer: {
+                        Text("Качается один раз с Hugging Face (если не открывается — с зеркала fuckmmw.space) и хранится на телефоне. Докачивается после обрыва.")
+                    }
+                    .confirmationDialog("Удалить модель перевода?", isPresented: $confirmModelDelete, titleVisibility: .visible) {
+                        Button("Удалить", role: .destructive) {
+                            modelStore.delete()
+                        }
+                    } message: {
+                        Text("Освободится \(ModelSizeText.total). Русские запросы будут искаться без перевода, пока не скачаешь снова.")
+                    }
+                }
+
+                if rewriteEnabled && modelStore.state == .installed {
                     Section("Проверить перевод") {
                         HStack {
                             TextField("например, «мы на шашлыках»", text: $testQuery)
